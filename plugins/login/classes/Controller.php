@@ -17,7 +17,6 @@ use Grav\Common\Page\Pages;
 use Grav\Common\Uri;
 use Grav\Common\User\Interfaces\UserCollectionInterface;
 use Grav\Common\User\Interfaces\UserInterface;
-use Grav\Common\Utils;
 use Grav\Plugin\Email\Utils as EmailUtils;
 use Grav\Plugin\Form\Forms;
 use Grav\Plugin\Login\Events\UserLoginEvent;
@@ -135,11 +134,10 @@ class Controller
         // Remove login nonce from the form.
         $form = array_diff_key($this->post, ['login-form-nonce' => true]);
 
-        // Is twofa enabled?
-        $twofa = $this->grav['config']->get('plugins.login.twofa_enabled', false);
-
-        // Fire Login process.
-        $event = $this->login->login($form, ['rate_limit' => true, 'remember_me' => true, 'twofa' => $twofa], ['return_event' => true]);
+        // An account that has set up two-factor is always asked for its code.
+        // `plugins.login.twofa_enabled` only decides whether the profile page
+        // offers the setup, the same rule the API sign-in follows.
+        $event = $this->login->login($form, ['rate_limit' => true, 'remember_me' => true, 'twofa' => true], ['return_event' => true]);
         $user = $event->getUser();
 
         $login_redirect = $this->login->getRoute('after_login');
@@ -190,11 +188,6 @@ class Controller
 
         /** @var Message $messages */
         $messages = $this->grav['messages'];
-        if (!$config->get('plugins.login.twofa_enabled', false)) {
-            $messages->add($t->translate('PLUGIN_LOGIN.2FA_FAILED'),  'error');
-
-            return true;
-        }
 
         $twoFa = $this->login->twoFactorAuth();
         $user = $this->grav['user'];
@@ -294,11 +287,6 @@ class Controller
 
         /** @var Message $messages */
         $messages = $this->grav['messages'];
-        if (!$config->get('plugins.login.twofa_enabled', false)) {
-            $messages->add($t->translate('PLUGIN_LOGIN.2FA_FAILED'),  'error');
-
-            return true;
-        }
 
         $user = $this->grav['user'];
         $eventOptions = [
@@ -488,14 +476,13 @@ class Controller
             return true;
         }
 
-        if (!isset($this->grav['Email']) || !$config->get('plugins.email.from')) {
+        // The same check that lets the login page count Login by link as a login option.
+        if (!$this->login->isMagicLinkAvailable()) {
             $messages->add($language->translate('PLUGIN_LOGIN.MAGIC_LINK_EMAIL_NOT_CONFIGURED'), 'error');
             $this->setRedirect($this->login->getRoute('magic') ?? '/');
             return true;
         }
 
-        /** @var UserCollectionInterface $users */
-        $users = $this->grav['accounts'];
         $email = $data['email'] ?? '';
 
         // Sanitize $email
@@ -517,7 +504,7 @@ class Controller
             return true;
         }
 
-        $matchedUsers = $this->findUsersByEmail($users, $email);
+        $matchedUsers = $this->findUsersByEmail($email);
         if (count($matchedUsers) > 1) {
             $this->grav['log']->warning(sprintf(
                 'plugin.login: magic-link request blocked: duplicate email "%s" matches users [%s]',
@@ -583,11 +570,12 @@ class Controller
     }
 
     /**
-     * Find all users matching email, across legacy and flex collections.
+     * Find all users matching email, across legacy and flex collections
+     * (Login::getAccounts()).
      *
      * @return array<string,UserInterface> Keyed by username.
      */
-    private function findUsersByEmail(UserCollectionInterface $users, string $email): array
+    private function findUsersByEmail(string $email): array
     {
         $needle = mb_strtolower(trim($email));
         if ($needle === '') {
@@ -595,42 +583,7 @@ class Controller
         }
 
         $matches = [];
-
-        // Flex collections/indexes are iterable; this catches modern installs efficiently.
-        if (is_iterable($users)) {
-            foreach ($users as $candidate) {
-                if (!$candidate instanceof UserInterface || !$candidate->exists()) {
-                    continue;
-                }
-
-                $candidateEmail = mb_strtolower((string)$candidate->get('email'));
-                if ($candidateEmail !== '' && $candidateEmail === $needle) {
-                    $matches[(string)$candidate->get('username')] = $candidate;
-                }
-            }
-
-            return $matches;
-        }
-
-        // Legacy DataUser collection is not iterable; scan account files and load users.
-        $locator = $this->grav['locator'];
-        $accountDir = $locator->findResource('account://');
-        if (!is_string($accountDir)) {
-            return [];
-        }
-
-        $files = array_diff(scandir($accountDir) ?: [], ['.', '..']);
-        foreach ($files as $file) {
-            if (!Utils::endsWith($file, YAML_EXT)) {
-                continue;
-            }
-
-            $username = trim(Utils::pathinfo($file, PATHINFO_FILENAME));
-            $candidate = $users->load($username);
-            if (!$candidate->exists()) {
-                continue;
-            }
-
+        foreach ($this->login->getAccounts() as $candidate) {
             $candidateEmail = mb_strtolower((string)$candidate->get('email'));
             if ($candidateEmail !== '' && $candidateEmail === $needle) {
                 $matches[(string)$candidate->get('username')] = $candidate;
@@ -761,6 +714,8 @@ class Controller
 
                     unset($user->hashed_password, $user->reset);
                     $user->password = $password;
+                    // Whoever knew the old password is signed out everywhere.
+                    $this->login->endOtherSessions($user);
                     $user->save();
 
                     $messages->add($language->translate('PLUGIN_LOGIN.RESET_PASSWORD_RESET'), 'info');
@@ -811,6 +766,18 @@ class Controller
             // profile page where the user is fully logged in (authorized=true),
             // so that flow still passes this gate.
             if ($user->exists() && $user->authorized === true) {
+                // Replacing an active second factor takes a current code, so a
+                // signed-in session alone can't swap in a secret of its own.
+                // First-time setup (2FA not on yet) needs none.
+                if ($this->login->hasActiveTwoFactor($user)) {
+                    $error = $this->login->twoFactorCodeError($user, $this->post['twofa_code'] ?? null);
+                    if ($error !== null) {
+                        header('Content-Type: application/json');
+                        echo json_encode(['status' => 'error', 'message' => $error]);
+                        exit;
+                    }
+                }
+
                 /** @var TwoFactorAuth $twoFa */
                 $twoFa = $this->grav['login']->twoFactorAuth();
                 $secret = $twoFa->createSecret();
@@ -834,6 +801,86 @@ class Controller
         header('Content-Type: application/json');
         echo json_encode($json_response);
         exit;
+    }
+
+    /**
+     * Mail the confirmation link for a waiting email change again, with a fresh
+     * token so the link's day starts over.
+     *
+     * @return bool
+     */
+    public function taskResendEmailChange()
+    {
+        /** @var UserInterface $user */
+        $user = $this->grav['user'];
+        $language = $this->grav['language'];
+        $messages = $this->grav['messages'];
+
+        $this->setRedirect($this->login->getRoute('profile') ?: '/');
+
+        if (!$user->exists() || $user->authorized !== true) {
+            $messages->add($language->translate('PLUGIN_LOGIN.ACCESS_DENIED'), 'error');
+
+            return false;
+        }
+
+        $this->login->refreshEmailFields($user);
+
+        $pending = (string)$user->get('email_pending', '');
+        if ($pending === '') {
+            $messages->add($language->translate('PLUGIN_LOGIN.EMAIL_CHANGE_NOTHING_WAITING'), 'info');
+
+            return false;
+        }
+
+        $limiter = $this->login->getRateLimiter('email_changes');
+        if ($limiter->hasReachedLimit($user->username)) {
+            $messages->add($language->translate(['PLUGIN_LOGIN.EMAIL_CHANGE_TOO_MANY', $limiter->getInterval()]), 'error');
+
+            return false;
+        }
+
+        $limiter->registerRateLimitedAction($user->username);
+        $this->login->requestEmailChange($user, $pending);
+        $messages->add($language->translate(['PLUGIN_LOGIN.EMAIL_CHANGE_SENT', htmlspecialchars($pending, ENT_QUOTES, 'UTF-8')]), 'info');
+
+        return true;
+    }
+
+    /**
+     * Drop a waiting email change. The account keeps its current address.
+     *
+     * @return bool
+     */
+    public function taskCancelEmailChange()
+    {
+        /** @var UserInterface $user */
+        $user = $this->grav['user'];
+        $language = $this->grav['language'];
+        $messages = $this->grav['messages'];
+
+        $this->setRedirect($this->login->getRoute('profile') ?: '/');
+
+        if (!$user->exists() || $user->authorized !== true) {
+            $messages->add($language->translate('PLUGIN_LOGIN.ACCESS_DENIED'), 'error');
+
+            return false;
+        }
+
+        $this->login->refreshEmailFields($user);
+
+        if ((string)$user->get('email_pending', '') === '') {
+            $messages->add($language->translate('PLUGIN_LOGIN.EMAIL_CHANGE_NOTHING_WAITING'), 'info');
+
+            return false;
+        }
+
+        $this->login->clearEmailChange($user);
+        $user->save();
+
+        $messages->add($language->translate(['PLUGIN_LOGIN.EMAIL_CHANGE_CANCELLED', htmlspecialchars((string)$user->get('email', ''), ENT_QUOTES, 'UTF-8')]), 'info');
+
+        return true;
     }
 
     /**

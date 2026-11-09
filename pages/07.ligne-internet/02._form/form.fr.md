@@ -73,6 +73,7 @@ form:
                         vdsl: 'VDSL (ex: Proximus, Edpnet, …)'
                         fibre: 'Fibre (ex: Proximus, Edpnet, …)'
                         coaxial: 'Coaxial (ex: Orange, Voo, Telenet, …)'
+                        none: Aucune
                     validate:
                         required: true
                 wanted_technology:

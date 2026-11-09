@@ -137,7 +137,8 @@ class EmailPlugin extends Plugin
     protected function sendFormEmail($form, $params, $vars, $event)
     {
         // Build message
-        $message = $this->email->buildMessage($params, $vars);
+        // Form `email` actions are page-authored and use Twig in their addresses.
+        $message = $this->email->buildMessage($params, $vars, true);
         $locator = $this->grav['locator'];
 
         if (isset($params['attachments'])) {
@@ -243,6 +244,19 @@ class EmailPlugin extends Plugin
         ];
         Grav::instance()->fireEvent('onEmailEngines', new Event(['engines' => $engines]));
         return (array) $engines;
+    }
+
+    /**
+     * The choices for newsletter mail: the site's own engine first, then every
+     * engine except Disabled, because newsletters that cannot be sent are
+     * switched off in the newsletter add-on, not here.
+     */
+    public static function getMarketingEngines(): array
+    {
+        $engines = static::getEngines();
+        unset($engines['none']);
+
+        return ['' => 'PLUGIN_EMAIL.MARKETING_ENGINE_SAME'] + $engines;
     }
 
     /**

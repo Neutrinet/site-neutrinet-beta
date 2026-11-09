@@ -49,6 +49,12 @@ class Email
     private const PARAM_EXTRA_FILTERS = ['raw'];
 
     /**
+     * Longest form value, in bytes, that goes into a body converted with
+     * `process_markdown`. Longer values are cut to this length first.
+     */
+    public const MARKDOWN_VALUE_MAX_BYTES = 65536;
+
+    /**
      * Optional `buildMessage()` parameters that go on the message as headers
      * rather than as addresses, a subject or a body.
      *
@@ -111,10 +117,69 @@ class Email
      */
     protected $sendId;
 
+    /**
+     * The newsletter engine's transport, built the first time a marketing
+     * message is sent. Untyped, like the rest of this class, because it still
+     * loads on PHP 7.3.
+     *
+     * @var TransportInterface|null
+     */
+    protected $marketingTransport;
+
     public function __construct()
     {
         $this->initMailer();
         $this->initLog();
+    }
+
+    /**
+     * The engine marketing mail goes through.
+     *
+     * `mailer.marketing_engine`, or the site's own `mailer.engine` when that
+     * is empty, so a site that never set one sends everything as before.
+     */
+    public static function marketingEngine(): string
+    {
+        return static::marketingEngineIn((array)Grav::instance()['config']->get('plugins.email.mailer', []));
+    }
+
+    /**
+     * The same answer out of a `plugins.email.mailer` block, for a caller that
+     * already has one.
+     *
+     * @param array<string, mixed> $mailer
+     */
+    public static function marketingEngineIn(array $mailer): string
+    {
+        $marketing = trim((string)($mailer['marketing_engine'] ?? ''));
+
+        return $marketing !== '' ? $marketing : trim((string)($mailer['engine'] ?? ''));
+    }
+
+    /** The engine the rest of the site's mail goes through. */
+    protected static function siteEngine(): string
+    {
+        return trim((string)Grav::instance()['config']->get('plugins.email.mailer.engine'));
+    }
+
+    /** Whether marketing mail goes through a different engine from the rest. */
+    public static function splitEngines(): bool
+    {
+        return static::marketingEngine() !== static::siteEngine();
+    }
+
+    /** The transport a message goes out through: the newsletter engine's for marketing mail. */
+    protected function transportFor(Message $message): ?TransportInterface
+    {
+        if (!$message->isMarketing() || !static::splitEngines()) {
+            return $this->transport;
+        }
+
+        if ($this->marketingTransport === null) {
+            $this->marketingTransport = static::getTransport(static::marketingEngine());
+        }
+
+        return $this->marketingTransport;
     }
 
     /**
@@ -302,16 +367,16 @@ class Email
     public function send(Message $message, ?Envelope $envelope = null): int
     {
         try {
-            $sent_msg = $this->transport->send($message->getEmail(), $envelope);
+            $sent_msg = $this->transportFor($message)->send($message->getEmail(), $envelope);
             $status = 1;
             $this->message = '✅';
-            $this->debug = $sent_msg->getDebug();
+            $this->debug = self::redact($sent_msg->getDebug());
             $this->sendId = $this->idOf($sent_msg);
         } catch (TransportExceptionInterface $e) {
             $status = 0;
             $this->sendId = null;
             $this->message = '🛑 ' . $e->getMessage();
-            $this->debug = $e->getDebug();
+            $this->debug = self::redact($e->getDebug());
 
             // Capture HTTP transport errors with the raw response body for easier debugging (e.g., MailerSend 4xx/5xx).
             if ($e instanceof HttpTransportException) {
@@ -365,11 +430,20 @@ class Email
      * add the headers the API transports read, and `headers` writes arbitrary
      * headers by name; see {@see applyHeaders()}.
      *
+     * Address parameters (`to`, `from`, `cc`, `bcc`, `reply_to` and their `_name`
+     * companions) that the caller passes in are used as they are. Only the form
+     * `email` action, which passes `$templatedAddresses`, renders them as Twig, so a
+     * form's `to: "{{ config.plugins.email.to }}"` or `reply_to: "{{ form.value.email|e }}"`
+     * keeps working while an address a plugin took from an account or a submission is
+     * never read as a template. Addresses that fall back to this plugin's configuration
+     * are still rendered.
+     *
      * @param array $params
      * @param array $vars
+     * @param bool $templatedAddresses
      * @return Message
      */
-    public function buildMessage(array $params, array $vars = []): Message
+    public function buildMessage(array $params, array $vars = [], bool $templatedAddresses = false): Message
     {
         /** @var Twig $twig */
         $twig = Grav::instance()['twig'];
@@ -385,6 +459,8 @@ class Email
         $message = new Message();
         $headers = $message->getEmail()->getHeaders();
         $email = $message->getEmail();
+
+        $literal = static::literalAddressKeys($params, $templatedAddresses);
 
         // Extend parameters with defaults.
         $defaults = [
@@ -435,7 +511,11 @@ class Email
             'email' => $params,
         ];
 
-        $params = $this->processParams($params, $vars);
+        if (!empty($params['process_markdown'])) {
+            $vars = $this->limitFormValues($vars);
+        }
+
+        $params = $this->processParams($params, $vars, $literal);
 
         // Process parameters.
         foreach ($params as $key => $value) {
@@ -844,6 +924,63 @@ class Email
     }
 
     /**
+     * Cut every long value of the submitted form, so that a body converted with
+     * `process_markdown` never gets a value over {@see MARKDOWN_VALUE_MAX_BYTES}.
+     *
+     * The form handed to the templates is a copy carrying the shortened values;
+     * the submitted form keeps its own, so the other form actions still see
+     * what was posted.
+     *
+     * @param array $vars
+     * @return array
+     */
+    protected function limitFormValues(array $vars): array
+    {
+        $form = $vars['form'] ?? null;
+        if (!is_object($form) || !method_exists($form, 'value') || !method_exists($form, 'setAllData')) {
+            return $vars;
+        }
+
+        $data = $form->value();
+        if (!is_array($data)) {
+            return $vars;
+        }
+
+        $limited = static::limitValues($data, self::MARKDOWN_VALUE_MAX_BYTES);
+        if ($limited !== $data) {
+            $copy = clone $form;
+            $copy->setAllData($limited);
+            $vars['form'] = $copy;
+        }
+
+        return $vars;
+    }
+
+    /**
+     * Cut every string in a value, however deeply nested, to at most $max bytes, without splitting a character.
+     *
+     * @param mixed $value
+     * @param int $max
+     * @return mixed
+     */
+    public static function limitValues($value, int $max)
+    {
+        if (is_array($value)) {
+            foreach ($value as $key => $item) {
+                $value[$key] = static::limitValues($item, $max);
+            }
+
+            return $value;
+        }
+
+        if (is_string($value) && strlen($value) > $max) {
+            return mb_strcut($value, 0, $max, 'UTF-8');
+        }
+
+        return $value;
+    }
+
+    /**
      * Render the email action's parameters (subject, body, recipients, ...) as
      * Twig.
      *
@@ -854,9 +991,10 @@ class Email
      *
      * @param array $params
      * @param array $vars
+     * @param string[] $literal  Top-level parameters to leave as they are (see buildMessage()).
      * @return array
      */
-    protected function processParams(array $params, array $vars = []): array
+    protected function processParams(array $params, array $vars = [], array $literal = []): array
     {
         $twig = Grav::instance()['twig'];
         $twig->init();
@@ -879,11 +1017,61 @@ class Email
             $vars = $this->filterParamVars($vars);
         }
 
-        array_walk_recursive($params, function(&$value) use ($twig, $vars) {
-            if (is_string($value)) {
-                $value = $this->processTwigString($twig, $value, $vars);
+        return $this->renderParamStrings($params, function (string $value) use ($twig, $vars): string {
+            return $this->processTwigString($twig, $value, $vars);
+        }, $literal);
+    }
+
+    /**
+     * The address parameters a caller supplied, which buildMessage() uses as they are
+     * unless the caller asked for templated addresses.
+     *
+     * @param array $params  Parameters as the caller passed them, before defaults.
+     * @param bool $templatedAddresses
+     * @return string[]
+     */
+    public static function literalAddressKeys(array $params, bool $templatedAddresses): array
+    {
+        if ($templatedAddresses) {
+            return [];
+        }
+
+        $keys = ['to', 'to_name', 'from', 'from_name', 'cc', 'cc_name', 'bcc', 'bcc_name', 'reply_to', 'reply_to_name'];
+
+        // A closure, not `fn`: this class loads on every request, on the PHP
+        // 7.3 that Grav 1.7 allows too (getgrav/grav-plugin-email#197).
+        return array_values(array_filter($keys, static function ($key) use ($params) {
+            return array_key_exists($key, $params);
+        }));
+    }
+
+    /**
+     * Run every string in the parameters through `$render`, except the top-level
+     * parameters named in `$literal`.
+     *
+     * @param array $params
+     * @param callable $render
+     * @param string[] $literal
+     * @return array
+     */
+    protected function renderParamStrings(array $params, callable $render, array $literal = []): array
+    {
+        foreach ($params as $key => &$param) {
+            if (in_array($key, $literal, true)) {
+                continue;
             }
-        });
+            if (is_string($param)) {
+                $param = $render($param);
+            } elseif (is_array($param)) {
+                array_walk_recursive($param, static function (&$value) use ($render) {
+                    if (is_string($value)) {
+                        $value = $render($value);
+                    }
+                });
+            }
+        }
+        unset($param);
+
         return $params;
     }
 
@@ -1214,6 +1402,65 @@ class Email
     public function getLastSendMessage(): ?string
     {
         return $this->message;
+    }
+
+    /**
+     * The transport's debug output with every credential taken out.
+     *
+     * Symfony's HTTP transports record the whole request, headers included, and
+     * the SMTP transport records the AUTH exchange, so with debug on every API
+     * key, token and password the site sends with went into `logs/email.log`.
+     * What is replaced: the value of an `Authorization` header and of the
+     * header-borne tokens providers use (Postmark's server token, `X-Api-Key`,
+     * `Api-Key`), and the client's side of SMTP AUTH, which is the password in
+     * base64.
+     */
+    public static function redact(?string $debug): string
+    {
+        $debug = (string)$debug;
+        if ($debug === '') {
+            return '';
+        }
+
+        $lines = preg_split('/(\r\n|\n|\r)/', $debug, -1, PREG_SPLIT_DELIM_CAPTURE) ?: [$debug];
+
+        // Client lines still owed to an SMTP AUTH exchange, which carry the
+        // user name and password in base64 whatever the server's prompt says.
+        $owed = 0;
+
+        foreach ($lines as $i => $line) {
+            if ($i % 2 === 1) {
+                continue; // a line break
+            }
+
+            // A header whose whole value is a credential, to the end of the
+            // line: Authorization (Bearer, Basic, AWS SigV4 and the rest) and
+            // the token headers providers use.
+            $line = (string)preg_replace(
+                '/(\b(?:(?:proxy-)?authorization\s*:\s*(?:(?:bearer|basic|token|digest|apikey|key)\s+)?|(?:x-postmark-(?:server|account)-token|x-api-key|api-key|x-auth-token|x-amz-security-token)\s*:\s*))\S.*$/i',
+                '$1<redacted>',
+                $line
+            );
+
+            if (preg_match('/^(\s*>\s*)AUTH\s+(PLAIN|LOGIN|XOAUTH2|OAUTHBEARER|CRAM-MD5)\b(.*)$/i', $line, $m) === 1) {
+                $inline = trim($m[3]) !== '';
+                $line = $m[1] . 'AUTH ' . strtoupper($m[2]) . ($inline ? ' <redacted>' : '');
+                if (strtoupper($m[2]) === 'LOGIN') {
+                    $owed = $inline ? 1 : 2;
+                } else {
+                    $owed = $inline ? 0 : 1;
+                }
+            } elseif ($owed > 0 && preg_match('/^(\s*>\s*)\S/', $line, $m) === 1) {
+                $line = $m[1] . '<redacted>';
+                $owed--;
+            } elseif ($owed > 0 && preg_match('/^\s*<\s*(?:235|[45]\d\d)\b/', $line) === 1) {
+                $owed = 0;
+            }
+
+            $lines[$i] = $line;
+        }
+
+        return implode('', $lines);
     }
 
     /**
