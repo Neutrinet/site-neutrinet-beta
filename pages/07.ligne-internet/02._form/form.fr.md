@@ -162,7 +162,7 @@ form:
                         body: '{% include ''forms/data.txt.twig'' %}'
         save:
             fileprefix: collect-
-            dateformat: 'Y-d-m_H:i:s_u'
+            dateformat: 'Y-m-d_H:i:s_u'
             body: '{% include ''forms/data.json.twig'' %}'
         message: "Merci pour votre message\_!"
         reset: true
