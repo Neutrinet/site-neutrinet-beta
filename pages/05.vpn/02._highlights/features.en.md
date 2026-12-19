@@ -36,4 +36,4 @@ Encrypt your communications and contribute to [Net neutrality](https://en.wikipe
 !!!! A [VPN](https://en.wikipedia.org/wiki/Virtual_private_network) is a tool widely used in the business world. It relies on the [encryption](https://en.wikipedia.org/wiki/Encryption) of all network exchanges _(traffic)_ between two entities _(people, buildings, geographically remote places,…)_ with the different [Internet service providers](https://en.wikipedia.org/wiki/Internet_service_provider) being **unable to watch or interact with what is happening** _(except for blocking everything, but we are not there yet, or copying everything with the idea of deciphering it later)_.
 [/left]
 
-We provide a **VPN connexion** to you, your familly and friends. <br /> With a [Pay what you want](https://en.wikipedia.org/wiki/Pay_what_you_want) policy. Arround 8€/month advised.
+We provide a **VPN connexion** <br />to [Neutrinet's members](https://wiki.neutrinet.be/en/administration/banks#membership). at 5€/month.
