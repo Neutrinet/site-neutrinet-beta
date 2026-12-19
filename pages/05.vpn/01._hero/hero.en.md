@@ -1,7 +1,7 @@
 ---
 title: 'Homepage Hero'
 menu: Top
-hero_classes: parallax text-light
+hero_classes: 'parallax text-light'
 hero_image: header.jpg
 ---
 
@@ -11,7 +11,7 @@ hero_image: header.jpg
 With a **Fixed IP**, but it **does not** replace your current provider !
 
 [Create your VPN](https://api.neutrinet.be/?classes=btn,btn-error,btn-lg)<br />
-**With this [[color=orange]tutorial[/color]](https://wiki.neutrinet.be/en/vpn/vpn-order)** &  **a [[color=orange]prix libre[/color]](https://wiki.neutrinet.be/en/administration/banks).**
+**With this [[color=orange]tutorial[/color]](https://wiki.neutrinet.be/en/vpn/vpn-order)** &  **from [[color=orange]5€/month[/color]](https://wiki.neutrinet.be/en/administration/banks).**
 
 
 
