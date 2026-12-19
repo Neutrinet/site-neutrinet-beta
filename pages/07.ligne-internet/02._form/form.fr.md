@@ -135,12 +135,13 @@ form:
                         required: false
                 sales_conditions:
                     label: 'J''ai lu et j''accepte <a href="https://wiki.neutrinet.be/fr/administration/conditions-de-vente" target="_blank">les conditions de vente de Neutrinet</a>.'
-                    type: switch
+                    type: toggle
                     markdown: true
                     options:
                         - Non
                         - Oui
                     validate:
+                        type: bool
                         required: true
         basic-captcha:
             label: 'Veuillez résoudre le captcha'
