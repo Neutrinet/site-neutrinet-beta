@@ -89,7 +89,7 @@ form:
                     validate:
                         required: true
                 pricing:
-                    label: 'Quelle grille tarifaire souhaitez-vous\_?  \n*Voir nos tarifs\_: <a href="https://wiki.neutrinet.be/fr/administration/banks#tarifs" target="_blank">https://wiki.neutrinet.be/fr/administration/banks#tarifs</a>*'
+                    label: "Quelle grille tarifaire souhaitez-vous\_?  <br/>*Voir nos tarifs\_: <a href=\"https://wiki.neutrinet.be/fr/administration/banks#tarifs\" target=\"_blank\">https://wiki.neutrinet.be/fr/administration/banks#tarifs</a>*"
                     data_label: 'Grille tarifaire'
                     markdown: true
                     type: radio
