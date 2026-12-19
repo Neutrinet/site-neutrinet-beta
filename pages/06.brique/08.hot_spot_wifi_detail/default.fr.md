@@ -24,9 +24,11 @@ Mais si vous souhaitez comprendre pourquoi et vous faire votre propre idée, alo
 
 ! Si vous ne souhaitez pas commander vous-même sur le site Olimex, n'hésitez pas à [passer commande chez nous](https://admin.neutrinet.be/)
 
-## Coût récurents
+## Coût récurrents
 
-Le VPN à prix libre, ± 8€ par mois.
+La cotisation pour être membre de Neutrinet, à 5€/mois.
+
+Le VPN à 5 € par mois.
 
 Un nom de domaine bien que pour « simplement » partager le VPN sur un réseau Wifi, un nom de domaine noho.st ou nohost.me suffit largement.
 
