@@ -133,6 +133,11 @@ form:
                     rows: 6
                     validate:
                         required: false
+                sales_conditions:
+                    label: 'J''ai lu et j''accepte [les conditions de vente de Neutrinet](https://wiki.neutrinet.be/fr/administration/conditions-de-vente)'
+                    type: checkbox
+                    validate:
+                        required: true
         basic-captcha:
             label: 'Veuillez résoudre le captcha'
             type: basic-captcha
