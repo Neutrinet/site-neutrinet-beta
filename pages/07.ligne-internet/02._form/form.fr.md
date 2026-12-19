@@ -93,6 +93,7 @@ form:
                     data_label: 'Grille tarifaire'
                     markdown: true
                     type: radio
+                    default: normal
                     options:
                         precarious: Précaire
                         normal: Normal
