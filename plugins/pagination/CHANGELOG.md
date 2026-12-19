@@ -1,3 +1,15 @@
+# v1.4.10
+## 12/03/2026
+
+1. [](#bugfix)
+    * The pagination always links to the first and last page, so with `delta` set you can jump back to the start or to the oldest posts. The previous and next links have names for screen readers, the current page is marked with `aria-current`, and the list sits in a labelled `nav` [grav-premium-issues#663](https://github.com/getgrav/grav-premium-issues/issues/663)
+
+# v1.4.9
+## 12/01/2026
+
+1. [](#bugfix)
+    * Page links work again with Absolute URLs turned on. They were coming out as `https:/example.com/page:2`, which the browser sent to the wrong address [#64](https://github.com/getgrav/grav-plugin-pagination/issues/64)
+
 # v1.4.8
 ## 07/02/2026
 

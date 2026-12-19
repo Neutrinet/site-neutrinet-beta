@@ -1,3 +1,31 @@
+# v1.10.66
+## 12/07/2026
+
+1. [](#improved)
+    * Added the 455 missing Japanese admin translations [#2526](https://github.com/getgrav/grav-plugin-admin/pull/2526)
+
+# v1.10.65
+## 11/24/2026
+
+1. [](#bugfix)
+    * The forgot-password email honours the Login plugin's "Require Trusted Host" setting: with it on and no Site Host or Custom Base URL set, no reset link is sent
+
+# v1.10.64
+## 11/20/2026
+
+1. [](#bugfix)
+    * In expert mode, a page or module whose template is in "Hide page types" or "Hide module types" lost that template from the Template select, and saving the page without touching it switched it to the first template in the list. The select now always keeps the page's own template [#2244](https://github.com/getgrav/grav-plugin-admin/issues/2244)
+
+# v1.10.63
+## 11/10/2026
+
+1. [](#new)
+    * Labels for Grav 2.2.29's log rotation settings (Configuration → System → Error handler)
+    * Labels for Grav 2.2.29's "Unpublish child pages too" page option and its site default (Configuration → System → Content)
+    * Labels for the Page IDs option and the GFM and table Markdown options in Configuration → System, which Grav 2.2.29 now gives translation keys
+1. [](#bugfix)
+    * The Debugger Token field (Configuration → System → Debugger) has a proper label and help text instead of showing its language key
+
 # v1.10.62
 ## 11/07/2026
 

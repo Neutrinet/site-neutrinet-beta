@@ -1,3 +1,133 @@
+# v9.2.17
+## 12/16/2026
+
+1. [](#bugfix)
+    * File field uploads into `cache://` or `tmp://` now only go in their `form-uploads` folder, such as `cache://form-uploads/applications` or `tmp://form-uploads`. The rest of those folders is where Grav and plugins keep their own cached data, locks and saved state, and a form with any other `cache://` or `tmp://` destination now refuses uploads with "Destination not allowed". Move such a form to `cache://form-uploads/...`, or to `user-data://` if its uploads should be kept
+
+# v9.2.16
+## 12/10/2026
+
+1. [](#bugfix)
+    * A form upload no longer replaces a file that is already in its destination folder, such as the page's own images or an earlier visitor's upload. A name that is taken now always gets the date prefix that `avoid_overwriting: true` used to add, so `avoid_overwriting` no longer has any effect
+
+# v9.2.15
+## 12/09/2026
+
+1. [](#bugfix)
+    * A `conditional` field's condition is now also checked when the form is submitted. Fields inside a conditional that is false are skipped by validation and left out of the submitted data, so a required field the visitor was never shown no longer blocks the form, and a value posted for it by hand never reaches the process actions. A condition that reads the query string (`uri.query`) is false on submit, because the form posts without it [#668](https://github.com/getgrav/grav-plugin-form/issues/668)
+
+# v9.2.14
+## 12/08/2026
+
+1. [](#new)
+    * New `message_position` option (`top`, `before_buttons` or `bottom`) sets where a form's status message appears, per form or as a plugin default. The default stays `top` [#667](https://github.com/getgrav/grav-plugin-form/issues/667)
+1. [](#improved)
+    * A form's status message now sits in an always-present `aria-live` region, and after a submit (normal or `xhr_submit`) it is focused and scrolled into view, so screen readers read it out and it isn't missed above a long form [#667](https://github.com/getgrav/grav-plugin-form/issues/667)
+
+# v9.2.13
+## 12/05/2026
+
+1. [](#improved)
+    * The bundled Cap widget is updated to 0.1.65, still served from your own site
+    * Cap's browser check is updated to cap-php 1.3.0 (capjs-core 0.1.23): fewer false positives on Brave, DuckDuckGo, Helium, Vivo, phones in desktop mode and Firefox on Linux, and its DevTools check now logs a plain "[cap] ... safe to ignore" message instead of an error [#666](https://github.com/getgrav/grav-plugin-form/issues/666)
+
+# v9.2.12
+## 12/04/2026
+
+1. [](#bugfix)
+    * A form set to `disabled: true` is no longer processed when a submission for it arrives anyway. It already rendered read-only, without its buttons. Thanks @akinerkisa
+
+# v9.2.11
+## 12/03/2026
+
+1. [](#bugfix)
+    * A plugin that rejects a submission by throwing a plain `RuntimeException` from `onFormValidationProcessed` shows its message on the form again, instead of ending the request with a fatal error
+
+# v9.2.10
+## 11/30/2026
+
+1. [](#bugfix)
+    * Uploaded files are saved to their destination only once the captcha has passed. Before, a submission the captcha refused still left its files in the upload folder, so anyone could put files there without solving it
+    * The reCAPTCHA and Turnstile scripts find their own form even when a theme gives a wrapper element the form's id. reCAPTCHA v3 used to take the wrapper, call `submit()` on it and throw `form.submit is not a function`, so the first click on the submit button did nothing and visitors had to click twice
+
+# v9.2.9
+## 11/30/2026
+
+1. [](#bugfix)
+    * File field uploads can go to `cache://` and `tmp://` folders again, as well as `user/`. Since 9.2.4 a form with a destination such as `cache://applications` refused every upload with "Destination not allowed". Grav's own `compiled`, `twig` and `doctrine` cache folders and the `tmp/forms` folder that holds form state are still refused
+    * A file field whose destination is a `user://` stream, such as `user://data/applications`, no longer fails when the form is sent. The upload worked, but saving the file at submit went through the read-only `user://` stream and stopped with "mkdir() not allowed", so the visitor got an error page and no email went out. Files are now saved to the real folder the stream points to
+    * A refused file upload now shows the server's reason, such as "Unable to upload file resume.pdf: Destination not allowed", instead of `[object Object]`
+
+# v9.2.8
+## 11/27/2026
+
+1. [](#bugfix)
+    * A form placed with the `[form]` shortcode shows its success message and validation errors after it is submitted
+
+# v9.2.7
+## 11/25/2026
+
+1. [](#new)
+    * New `[form]` shortcode (needs Shortcode Core) puts a form in page content: `[form /]` for the page's own form, `[form name="contact" /]` or `[form]contact[/form]` for a named one, or `[form route="/forms/contact" /]` for a form defined on another page, with an optional `class` for a wrapper. The form is added fresh on every request, after the page content comes out of the cache, so its security token, file uploads, captcha and AJAX submit all work without turning off caching or using Twig in content [shortcode-core#137](https://github.com/getgrav/grav-plugin-shortcode-core/issues/137)
+2. [](#bugfix)
+    * A form with `xhr_submit` that appears more than once on a page now submits over XHR from every copy, and the result shows only in the copy that was submitted. Before, only the first copy used XHR and the others reloaded the page with the message in every copy [#665](https://github.com/getgrav/grav-plugin-form/issues/665)
+
+# v9.2.6
+## 11/24/2026
+
+1. [](#bugfix)
+    * File field uploads are also refused in the `user/config`, `user/env` and `user/accounts` folders, and in the `user/themes`, `user/plugins` and `user/blueprints` folders, with all their subfolders. A form whose destination points into one of them now refuses the upload
+
+# v9.2.5
+## 11/24/2026
+
+1. [](#bugfix)
+    * FilePond upload fields work again. The check added in 9.1.38 that refuses uploads for fields a form doesn't declare only counted `file` fields, so every FilePond upload failed with "Unknown upload field"
+    * A FilePond field's value is no longer run through the text filter, which turned its uploaded file list into an empty string. FilePond fields now get the same field type defaults as `file` fields
+
+# v9.2.4
+## 11/24/2026
+
+1. [](#bugfix)
+    * File field uploads are only stored inside `user/`, and never in a theme or plugin `templates` folder or another folder Twig loads templates from. A form whose destination points outside `user/` or into one of those folders now refuses the upload
+
+# v9.2.3
+## 11/20/2026
+
+1. [](#improved)
+    * Added PHP 8.6 compatibility (while keeping PHP 7.3+ support): a posted `__unique_form_id__` or remembered-state URL id containing a NUL byte is now ignored instead of reaching the form flash path, where PHP 8.6 filesystem functions throw a `ValueError`; `addForm()` no longer uses a null route as an array offset; the basic captcha casts its drawing coordinates to integers and only calls `imagedestroy()` on PHP before 8.0; and the `case 'errors';` statement in `Form::get()` now ends with a colon
+
+# v9.2.2
+## 11/18/2026
+
+1. [](#bugfix)
+    * Attribute names from a form's or field's `attributes` and `datasets` are checked the same way as core's media `attribute()` before they're printed, so only plain attribute names are output. Thanks @arpitjain099
+
+# v9.2.1
+## 11/13/2026
+
+1. [](#bugfix)
+    * A basic captcha field now works under any field name, not only `basic-captcha`, so it can also be added as `type: captcha` with `provider: basic-captcha`
+    * A form with the `cap` process action but no Cap field now refuses submissions and logs an error, instead of accepting them all
+    * With inline errors on, the message above the form no longer reads just "Validation failed:" with nothing after it; it now asks the visitor to check the highlighted fields
+    * A required file upload no longer stops the browser from sending the form after the file has been uploaded; the server now refuses the form when no file was sent, for every upload field including ones inside steps, columns and fieldsets
+
+# v9.2.0
+## 11/09/2026
+
+1. [](#new)
+    * Cap runs a browser check with every challenge and refuses headless and automated browsers, so scripts that only solve the proof of work no longer get through. It can be switched off, or set to log instead of block, in the Cap settings
+    * Experimental behavior and AI agent checks for Cap, off by default, that can report or refuse forms sent by scripts
+    * Cap gets harder for floods: once one IP address has sent 10 submissions in 10 minutes, each further one doubles the work, up to 256 times the normal cost
+    * A Cap token now only works on the form that asked for it
+    * A form with Cap has to be on the page for 3 seconds before it can be sent, since bots usually send at once
+1. [](#improved)
+    * A form with a captcha field but no `captcha: true` process action now checks the captcha anyway and logs a warning, instead of letting every submission through
+    * The bundled Cap widget is updated to 0.1.61 and the Cap server library to 1.2.0, both still served from your own site
+1. [](#bugfix)
+    * A Cap token can no longer be used on several submissions sent at the same moment. Cap now keeps one file per record in `tmp/cap` by default, and the Grav cache option only takes effect with a Redis or Memcached cache
+    * A captcha placed inside columns, a fieldset or tabs is now checked on submit; before, it was only checked when it sat at the top level of the form
+
 # v9.1.40
 ## 11/05/2026
 

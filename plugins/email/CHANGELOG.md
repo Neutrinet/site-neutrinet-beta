@@ -1,3 +1,21 @@
+# v5.3.8
+## 12/16/2026
+
+1. [](#bugfix)
+    * A form's `email` action attaches only the files uploaded to the listed field with that submission; any other value for the field is skipped and logged. A plugin that wants to attach other files can add them in `onEmailMessage`
+
+# v5.3.7
+## 12/10/2026
+
+1. [](#improved)
+    * `Message` now has `addTo()`, `addCc()` and `addBcc()`, which add recipients to the ones already set, as Symfony's own methods do (`to()`, `cc()` and `bcc()` replace them). Before, an integration had to reach for `getEmail()` to put a second address on a message, and calling `addTo()` on the message failed with "Call to undefined method". Reported by Stuart Green
+
+# v5.3.6
+## 11/20/2026
+
+1. [](#improved)
+    * Added PHP 8.6 compatibility (while keeping PHP 7.3+ support): a form email attachment whose path contains a NUL byte is now skipped and logged, like any other unusable attachment, instead of stopping the send with an uncaught `ValueError` (PHP 8.6 makes `is_file()` throw on NUL bytes, and Symfony Mime runs it on every attachment). The rest of the plugin code and the test suite already ran clean on PHP 8.6, and a new regression test covers the attachment fix
+
 # v5.3.5
 ## 11/04/2026
 

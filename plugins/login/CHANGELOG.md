@@ -1,3 +1,103 @@
+# v3.13.13
+## 12/16/2026
+
+1. [](#bugfix)
+    * 2FA on your own account in the classic Admin works again. The 2FA panel is styled there and replaces the old "2FA Enabled" toggle, and saving an account in Admin keeps its 2FA as stored, so the form can no longer save 2FA as on without a secret (which never asked for a code) or turn it off without one. An account already saved as on without a secret is saved as off, and administrators can still turn someone else's 2FA off [#361](https://github.com/getgrav/grav-plugin-login/issues/361)
+    * With regular (non-Flex) accounts, editing another user in the classic Admin no longer shows your own 2FA panel in place of their 2FA setting [#361](https://github.com/getgrav/grav-plugin-login/issues/361)
+    * The 2FA panel's Enable, Verify & Enable, Regenerate and Disable save to the account as stored rather than your sign-in's copy of it, so they no longer undo changes made to your account in Admin since you signed in
+
+# v3.13.12
+## 12/07/2026
+
+1. [](#improved)
+    * Translations for all 13 languages are now complete, including Italian, which had none, and Hungarian, Croatian and Norwegian, which were mostly English. They come from translations.getgrav.org
+
+# v3.13.11
+## 12/03/2026
+
+1. [](#new)
+    * New **Account Menu Button** setting under Appearance: the logged-in account menu shows the account name (the default) or a user icon, in which case the name moves to the top of the menu. Thanks @ZapicoFormacion [#358](https://github.com/getgrav/grav-plugin-login/issues/358)
+
+# v3.13.10
+## 12/01/2026
+
+1. [](#bugfix)
+    * The logged-in account menu opens as a floating panel in any theme, instead of pushing the header taller in themes (or older Quark 2 versions) that don't style it. Thanks @ZapicoFormacion [#353](https://github.com/getgrav/grav-plugin-login/issues/353)
+
+# v3.13.9
+## 11/30/2026
+
+1. [](#improved)
+    * The logged-in status in a theme's header is a menu: the account name opens Profile and Logout links. It carries no styling of its own, so a theme styles it through the `login-status-*` classes (Quark 2 does), and a theme that overrides `partials/login-status.html.twig` keeps its own version. Thanks @ZapicoFormacion [#353](https://github.com/getgrav/grav-plugin-login/issues/353)
+    * Spanish translations for the 2FA panel and its messages, and for the profile's password labels. Thanks @ZapicoFormacion [#357](https://github.com/getgrav/grav-plugin-login/issues/357)
+1. [](#bugfix)
+    * The 2FA QR code names the account after the site title (or host) and the username, such as `My Site:admin`, instead of showing every site as `Grav` with the title as the account. Authenticator apps already set up keep working. Thanks @ZapicoFormacion [#356](https://github.com/getgrav/grav-plugin-login/issues/356)
+    * The profile, registration, password reset and login-by-link pages take their field labels from the plugin's translations instead of showing English field names such as "Fullname", and the profile no longer repeats "Passkeys" under its heading. Thanks @ZapicoFormacion [#354](https://github.com/getgrav/grav-plugin-login/issues/354)
+    * The 2FA step of the login page no longer shows the field names `2fa_instructions` and `2fa_code` as labels, and the code field is labelled "Verification code". Thanks @ZapicoFormacion [#355](https://github.com/getgrav/grav-plugin-login/issues/355)
+
+# v3.13.8
+## 11/24/2026
+
+1. [](#bugfix)
+    * A login page request that posts `task` as a list instead of text no longer causes an error page
+    * A dump of a login event, such as the debugger's, now holds only its status, username, message and redirect, never the submitted password, the account or the session
+    * Error messages from login tasks are escaped before they are shown on the page
+    * A remember-me cookie no longer signs in to an account that was deleted and created again under the same username
+    * A profile save no longer writes back an older copy of the account's state, access, groups, password or passkeys, such as a passkey removed or access taken away since the session started
+
+# v3.13.7
+## 11/24/2026
+
+1. [](#new)
+    * The Admin2 trusted-host warning now has a button that sets Site Host to the address you're using in one click, saved to the environment you're working in, and a button that opens the Login settings
+1. [](#bugfix)
+    * [security] Only a Site Host or Custom Base URL with `https://` (or `http://`) counts as a trusted host. A value without a scheme left email links on the request host, while the admin warning was hidden and "Require Trusted Host" let the email through; it is now treated as not set
+
+# v3.13.6
+## 11/20/2026
+
+1. [](#improved)
+    * Added PHP 8.6 compatibility (while keeping PHP 7.3+ support): rejected NUL bytes in usernames before they reach account storage on login (`UserLoginEvent`, login by email), password reset (`Controller::taskReset()`), registration (`processUserRegistration()`, `Login::validateField()`), activation, email-change and magic-link URLs, and Admin2 user row actions, so PHP 8.6 filesystem `ValueError` exceptions give the usual failed-login, invalid-link or invalid-username answers instead of 500s; and added `Php86CompatibilityTest` with a check that the plugin source keeps to PHP 7.3 syntax
+1. [](#bugfix)
+    * Fixed a fatal parse error on PHP 7.3 (Grav 1.7) since 3.13.4: replaced the `??=` in the 2FA code check and the `match` in `SignOutController`
+
+# v3.13.5
+## 11/19/2026
+
+1. [](#bugfix)
+    * On Grav 2 the profile page's 2-Factor Authentication section showed even with **2FA Enabled** off. Its condition read `config.plugins.login.twofa_enabled`, which Grav 2's Twig sandbox keeps out of form conditions (plugin settings hold secrets), and a condition the sandbox refuses counts as true. The plugin now gives forms a `twofa_enabled` variable, as it does `passkeys_enabled`, and the profile form uses `condition: twofa_enabled`. A site with its own profile form should change its condition the same way
+
+# v3.13.4
+## 11/19/2026
+
+1. [](#bugfix)
+    * Turning on 2-Factor Authentication from the profile page now checks a code from your authenticator app before 2FA goes on. Before, nothing checked that the app and the account had the same secret: the first QR code shown was never saved, so anyone who scanned it, or scanned one and then pressed Regenerate, could end up with 2FA on and a secret their app didn't have, and be locked out at the next sign-in
+1. [](#improved)
+    * The profile page's 2-Factor Authentication section is now a panel that works the same way as Admin Next's: **Enable 2FA** shows the QR code and secret, **Verify & Enable** turns 2FA on once a code from the app checks out, and while it's on, **Regenerate** and **Disable** each ask for the current code. Each step happens on the spot (tasks `login.regenerate2FASecret`, `login.twofaEnable` and `login.twofaDisable`) and says what happened, so 2FA no longer rides on the profile form's Save button, and the Yes/No toggle and the separate "Current 2FA code" field are gone. A new secret, from Enable or Regenerate, leaves 2FA off until a code from it is verified. A site with its own profile form needs only its `2fa_secret` field: a `twofa_enabled` toggle still in the form is hidden and what it posts is ignored, and a `twofa_code` field draws nothing. The panel needs no jQuery
+    * For other plugins: `Login::verifyNewTwoFactorCode()` and `newTwoFactorCodeError()` check a code against a secret being set up, `storedTwoFactorSecret()` reads the account's saved secret, and `Login::cleanTwoFactorSecret()` and `cleanTwoFactorCode()` tidy what was typed or posted. 2FA codes typed with a space, as apps show them ("123 456"), are now accepted
+
+# v3.13.3
+## 11/17/2026
+
+1. [](#new)
+    * **Remember every sign-in** (`rememberme.always`): keeps people signed in after every sign-in on the site, by password, passkey, magic link or a sign-in service, without a "Remember Me" checkbox, which the login form then hides. Useful for a sign-in form that has no checkbox, such as a store's. Admin sign-ins aren't affected. Off by default
+
+# v3.13.2
+## 11/16/2026
+
+1. [](#bugfix)
+    * A login no longer gets a "remember me" cookie while "Remember me" is off. Before, a request that asked for one, or a login through a plugin such as Login OAuth2, still got it, and the cookie worked once "Remember me" was turned on again
+    * Signing in with a passkey with "Remember me" ticked now keeps you signed in, as signing in with a password does. The box was ignored, so a passkey sign-in was never remembered
+
+# v3.13.1
+## 11/09/2026
+
+1. [](#bugfix)
+    * Failed logins sent at the same moment are now all counted, and no more get through than `max_login_count` allows. Before, a burst of simultaneous wrong passwords could get past the limit and most of them were never recorded, so the account wasn't locked
+    * Wrong 2FA codes and passkey requests sent at the same moment are limited the same way
+1. [](#improved)
+    * For other plugins: `RateLimiter::attempt()` checks the limit and records an attempt in one step, and `RateLimiter::synchronized()` runs code holding the limiter's lock
+
 # v3.13.0
 ## 11/07/2026
 

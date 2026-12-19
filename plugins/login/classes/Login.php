@@ -26,6 +26,7 @@ use Grav\Common\User\Interfaces\UserCollectionInterface;
 use Grav\Common\User\Interfaces\UserInterface;
 use Grav\Common\Uri;
 use Grav\Common\Utils;
+use Grav\Framework\Flex\Interfaces\FlexObjectInterface;
 use Grav\Plugin\Login\Events\PageAuthorizeEvent;
 use Grav\Plugin\Login\Events\UserLoginEvent;
 use Grav\Plugin\Login\Invitations\Invitation;
@@ -74,6 +75,9 @@ class Login
 
     /** @var array  */
     protected $provider_login_templates = [];
+
+    /** @var bool True while saveTwoFactor() saves, so keepStoredTwoFactor() lets it through */
+    private $savingTwoFactor = false;
 
     /**
      * Login constructor.
@@ -380,13 +384,21 @@ class Login
         $rateLimiter = $this->getRateLimiter('login_attempts');
 
         // Refuse at the limit without registering the attempt, so retrying while
-        // locked out can't keep pushing the end of the lockout further away.
-        if (!$rateLimiter->hasReachedLimit($ipKey, 'ip') && !$rateLimiter->hasReachedLimit($username)) {
+        // locked out can't keep pushing the end of the lockout further away. The check
+        // and the registering happen under one lock, or logins sent at the same moment
+        // would all pass the check before any of them was counted.
+        $allowed = $rateLimiter->synchronized(function () use ($rateLimiter, $ipKey, $username) {
+            if ($rateLimiter->hasReachedLimit($ipKey, 'ip') || $rateLimiter->hasReachedLimit($username)) {
+                return false;
+            }
             // Link the IP counter to the username so an administrator unlocking the
             // account can clear the IP side too.
             $rateLimiter->registerRateLimitedAction($ipKey, 'ip', ['username' => $username])
                 ->registerRateLimitedAction($username);
 
+            return true;
+        });
+        if ($allowed) {
             return 0;
         }
 
@@ -489,17 +501,45 @@ class Login
      */
     public function verifyCurrentTwoFactorCode(UserInterface $user, ?string $code): int
     {
+        return $this->verifyTwoFactorCodeFor($user, null, $code);
+    }
+
+    /**
+     * Check a code typed to turn 2-Factor Authentication on: it has to come from
+     * the secret being set up, so an account is never switched on with a secret
+     * the person's app doesn't hold. Counted like verifyCurrentTwoFactorCode().
+     *
+     * @param UserInterface $user
+     * @param string $secret The secret being set up.
+     * @param string|null $code
+     * @return int 0 when the code is right, -1 when it is wrong, or the minutes
+     *             to wait when too many wrong codes were tried.
+     */
+    public function verifyNewTwoFactorCode(UserInterface $user, string $secret, ?string $code): int
+    {
+        return $this->verifyTwoFactorCodeFor($user, $secret, $code);
+    }
+
+    /**
+     * @param UserInterface $user
+     * @param string|null $secret The secret to check against, or null for the stored one.
+     * @param string|null $code
+     * @return int
+     */
+    private function verifyTwoFactorCodeFor(UserInterface $user, ?string $secret, ?string $code): int
+    {
         $username = (string)$user->get('username');
         $limiter = $this->getRateLimiter('twofa_attempts');
-        if ($limiter->hasReachedLimit($username)) {
+        // Counted before the code is checked (see RateLimiter::attempt()); a right code clears it.
+        if (!$limiter->attempt($username)) {
             return max(1, (int)ceil($limiter->getRetryAfter($username) / 60));
         }
 
-        $secret = (string)$this->loadStoredAccount($user)->get('twofa_secret');
-        $code = trim((string)$code);
+        if ($secret === null) {
+            $secret = (string)$this->loadStoredAccount($user)->get('twofa_secret');
+        }
+        $code = static::cleanTwoFactorCode($code);
         if ($code === '' || $secret === '' || !$this->twoFactorAuth()->verifyCode($secret, $code)) {
-            $limiter->registerRateLimitedAction($username);
-
             return -1;
         }
 
@@ -534,6 +574,191 @@ class Login
         }
 
         return null;
+    }
+
+    /**
+     * Check the code given to turn 2-Factor Authentication on with $secret, and
+     * say why it was refused (null when it is right).
+     *
+     * @param UserInterface $user
+     * @param string $secret
+     * @param mixed $code
+     * @return string|null
+     */
+    public function newTwoFactorCodeError(UserInterface $user, string $secret, $code): ?string
+    {
+        /** @var Language $language */
+        $language = $this->grav['language'];
+
+        if (!is_string($code) || static::cleanTwoFactorCode($code) === '') {
+            return $language->translate('PLUGIN_LOGIN.2FA_SETUP_CODE_REQUIRED');
+        }
+
+        $result = $this->verifyNewTwoFactorCode($user, $secret, $code);
+        if ($result > 0) {
+            return $language->translate(['PLUGIN_LOGIN.2FA_CODE_TOO_MANY', $result]);
+        }
+        if ($result < 0) {
+            return $language->translate('PLUGIN_LOGIN.2FA_SETUP_CODE_WRONG');
+        }
+
+        return null;
+    }
+
+    /**
+     * A 2FA secret as typed or posted: spaces dropped and upper-cased. Null
+     * unless what is left is base32 of a sensible length (16 to 128 characters,
+     * 80 to 640 bits).
+     *
+     * @param mixed $secret
+     * @return string|null
+     */
+    public static function cleanTwoFactorSecret($secret): ?string
+    {
+        if (!is_string($secret)) {
+            return null;
+        }
+
+        $secret = strtoupper((string)preg_replace('/\s+/', '', $secret));
+
+        return preg_match('/^[A-Z2-7]{16,128}$/', $secret) ? $secret : null;
+    }
+
+    /**
+     * A 2FA code as typed: authenticator apps often show "123 456", and phones
+     * paste it that way.
+     *
+     * @param mixed $code
+     * @return string
+     */
+    public static function cleanTwoFactorCode($code): string
+    {
+        return is_string($code) ? (string)preg_replace('/\s+/', '', $code) : '';
+    }
+
+    /**
+     * The 2FA secret saved on $user's stored account, cleaned, or null when it
+     * has none. Admin Next saves it grouped in fours, so it is cleaned first.
+     *
+     * @param UserInterface $user
+     * @return string|null
+     */
+    public function storedTwoFactorSecret(UserInterface $user): ?string
+    {
+        return static::cleanTwoFactorSecret($this->loadStoredAccount($user)->get('twofa_secret'));
+    }
+
+    /**
+     * Save $user's 2-Factor Authentication state, for the profile page's 2FA
+     * panel tasks. Written to the account as stored and copied onto $user:
+     * $user is usually the session's copy, read at sign-in, and saving that
+     * would put back whatever was changed on the account since (in Admin, an
+     * edit of your own account doesn't reach the session's copy).
+     *
+     * @param UserInterface $user
+     * @param bool $enabled
+     * @param string $secret
+     * @return void
+     */
+    public function saveTwoFactor(UserInterface $user, bool $enabled, string $secret): void
+    {
+        $account = $this->loadAccount((string)$user->get('username'), true);
+        if (!$account->exists()) {
+            $account = $user;
+        }
+
+        foreach ([$account, $user] as $target) {
+            $target->set('twofa_enabled', $enabled);
+            $target->set('twofa_secret', $secret);
+        }
+
+        $this->savingTwoFactor = true;
+        try {
+            $account->save();
+        } finally {
+            $this->savingTwoFactor = false;
+        }
+    }
+
+    /**
+     * [onAdminSave] Keep an account's 2-Factor Authentication as stored when
+     * Admin saves it. The account form still carries the core blueprint's
+     * "2FA Enabled" toggle, but 2FA goes on only through the 2FA panel, once a
+     * code from the app checks out; saved from the toggle, an account read as
+     * protected without a secret to check codes against, and a form drawn
+     * before the panel turned 2FA on would turn it off again.
+     *
+     * An administrator may still switch someone else's 2FA off (a lost phone),
+     * which drops the secret, as Admin Next does. On with no secret is saved
+     * as off: it never asked for a code.
+     *
+     * @param UserInterface $user The account being saved, with the form's changes.
+     * @param UserInterface $editor Who is saving it.
+     * @return void
+     */
+    public function keepStoredTwoFactor(UserInterface $user, UserInterface $editor): void
+    {
+        if ($this->savingTwoFactor) {
+            return;
+        }
+        // A new account has no stored 2FA, and its form no secret.
+        if (!$user->exists()) {
+            if (static::cleanTwoFactorSecret($user->get('twofa_secret')) === null) {
+                $user->set('twofa_enabled', false);
+            }
+
+            return;
+        }
+
+        $stored = $this->storedAccountData($user);
+        $enabled = !empty($stored['twofa_enabled']);
+        $secret = (string)($stored['twofa_secret'] ?? '');
+
+        // The toggle switched to No; a form without the toggle (Admin's own
+        // 2FA setting off) leaves it out, which is not a No.
+        $posted = $user->get('twofa_enabled');
+        $own = mb_strtolower((string)$user->get('username')) === mb_strtolower((string)$editor->get('username'));
+        if (!$own && $enabled && $posted !== null && !$posted) {
+            $enabled = false;
+            $secret = '';
+        }
+        if (static::cleanTwoFactorSecret($secret) === null) {
+            $enabled = false;
+        }
+
+        $user->set('twofa_enabled', $enabled);
+        if ($secret !== '' || array_key_exists('twofa_secret', $stored)) {
+            $user->set('twofa_secret', $secret);
+        } else {
+            unset($user->twofa_secret);
+        }
+    }
+
+    /**
+     * What is stored for $user right now, read from storage rather than from
+     * $user, which may hold changes not saved yet.
+     *
+     * @param UserInterface $user
+     * @return array
+     */
+    private function storedAccountData(UserInterface $user): array
+    {
+        if ($user instanceof FlexObjectInterface) {
+            $key = $user->getStorageKey();
+            $row = $key !== '' ? ($user->getFlexDirectory()->getStorage()->readRows([$key => null])[$key] ?? null) : null;
+
+            return is_array($row) ? $row : [];
+        }
+
+        $file = is_callable([$user, 'file']) ? $user->file() : null;
+        if ($file && $file->exists()) {
+            clearstatcache();
+            $file->free();
+
+            return (array)$file->content();
+        }
+
+        return [];
     }
 
     /**
@@ -1346,7 +1571,9 @@ class Login
                 $username_regex = '/' . $config->get('system.username_regex') . '/';
 
                 $value = \is_string($value) ? trim($value) : '';
-                if ($value === '' || !preg_match($username_regex, $value)) {
+                // A NUL byte never passes, whatever system.username_regex allows: PHP 8.6
+                // file functions throw on one when the account is looked up.
+                if ($value === '' || strpos($value, "\0") !== false || !preg_match($username_regex, $value)) {
                     throw new \RuntimeException('Username does not pass the minimum requirements');
                 }
 
@@ -1620,6 +1847,20 @@ class Login
     public function refreshTwoFactorFields(UserInterface $user): void
     {
         $this->refreshStoredFields($user, ['twofa_enabled', 'twofa_secret']);
+    }
+
+    /**
+     * Copy the fields that decide what an account may do and how it signs in (state, access, groups, password
+     * hash, passkeys) from the stored account onto the session's copy. A save of the session's copy, such as a
+     * profile save, would otherwise write back what an admin or another browser changed meanwhile: a removed
+     * passkey, a changed password, taken-away access.
+     *
+     * @param UserInterface $user
+     * @return void
+     */
+    public function refreshAccountFields(UserInterface $user): void
+    {
+        $this->refreshStoredFields($user, ['state', 'access', 'groups', 'hashed_password', 'passkeys', 'webauthn_id']);
     }
 
     /**

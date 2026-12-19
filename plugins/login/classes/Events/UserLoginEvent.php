@@ -99,7 +99,13 @@ class UserLoginEvent extends Event
         if (!$this->offsetExists('user')) {
             /** @var UserCollectionInterface $users */
             $users = Grav::instance()['accounts'];
-            $user = $users->load($this['credentials']['username']);
+            $username = $this['credentials']['username'];
+            // No stored account has a NUL byte in its name, and PHP 8.6 file functions
+            // throw on one: open the empty account, so the login fails like an unknown name.
+            if (is_string($username) && strpos($username, "\0") !== false) {
+                $username = '';
+            }
+            $user = $users->load($username);
             if (is_callable([$user, 'refresh'])) {
                 $user->refresh(true);
             }
@@ -392,6 +398,14 @@ class UserLoginEvent extends Event
      */
     public function __debugInfo(): array
     {
-        return get_object_vars($this);
+        // Never the submitted credentials, the account (password hash, 2FA secret) or the session.
+        $user = $this->items['user'] ?? null;
+
+        return [
+            'status' => $this->items['status'] ?? null,
+            'username' => $user instanceof UserInterface ? $user->username : ($this->items['credentials']['username'] ?? null),
+            'message' => $this->items['message'] ?? null,
+            'redirect' => $this->items['redirect'] ?? null,
+        ];
     }
 }

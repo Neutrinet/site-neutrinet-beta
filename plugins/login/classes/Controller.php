@@ -103,7 +103,8 @@ class Controller
         try {
             $success = $this->{$method}();
         } catch (\RuntimeException $e) {
-            $messages->add($e->getMessage(), 'error');
+            // Messages are printed as HTML, and some carry text a user chose (a username, a parser error).
+            $messages->add(htmlspecialchars($e->getMessage(), ENT_QUOTES | ENT_HTML5, 'UTF-8'), 'error');
             $this->grav['log']->error('plugin.login: '. $e->getMessage());
         }
 
@@ -200,8 +201,10 @@ class Controller
         // one is cleared as soon as the password verifies, and re-doing the
         // password to obtain a fresh challenge is exactly what an attacker
         // guessing the code does on every cycle (GHSA-9j6w-2q6c-q3q8).
+        // The attempt is counted before the code is checked, so codes sent at the same
+        // moment can't all get past the limit; a right code clears the count again.
         $rateLimiter = $this->login->getRateLimiter('twofa_attempts');
-        if ($rateLimiter->isRateLimited($username)) {
+        if (!$rateLimiter->attempt($username)) {
             $messages->add($t->translate(['PLUGIN_LOGIN.TOO_MANY_2FA_ATTEMPTS', $rateLimiter->getInterval()]), 'error');
 
             $user->authenticated = false;
@@ -223,8 +226,6 @@ class Controller
         $event->setUser($user);
 
         if (!$code || !$secret || !$twoFa->verifyCode($secret, $code)) {
-            $rateLimiter->registerRateLimitedAction($username);
-
             $event->setStatus(UserLoginEvent::AUTHENTICATION_FAILURE | UserLoginEvent::AUTHORIZATION_CHALLENGE);
             $event->setMessage($t->translate('PLUGIN_LOGIN.2FA_FAILED'),  'error');
 
@@ -681,7 +682,8 @@ class Controller
             $users = $this->grav['accounts'];
 
             $username = $data['username'] ?? null;
-            $user = !empty($username) ? $users->find($username) : null;
+            // A NUL byte gets the invalid link answer: PHP 8.6 file functions throw on one.
+            $user = !empty($username) && strpos((string)$username, "\0") === false ? $users->find($username) : null;
             $password = $data['password'] ?? null;
             $token = $data['token'] ?? null;
 
@@ -748,58 +750,127 @@ class Controller
     }
 
     /**
-     * @param null $secret
+     * [login.regenerate2FASecret] A new 2FA secret and its QR code, for the
+     * profile page's 2FA panel: "Enable 2FA", and "Regenerate" with 2FA on.
+     * The secret is saved with 2FA off: it goes on only once a code from it
+     * checks out (login.twofaEnable), so an account is never switched on with
+     * a secret the person's app doesn't hold.
+     *
      * @return bool
      */
     public function taskRegenerate2FASecret()
     {
-        try {
-            /** @var UserInterface $user */
-            $user = $this->grav['user'];
-
-            // Require a fully authorized session, not merely an existing one.
-            // During the 2FA challenge the session user is authenticated but
-            // NOT authorized (Login sets `authorized = false` while the login is
-            // delayed). Gating on `exists()` alone let a pending attacker mint
-            // and read the victim's new 2FA secret (GHSA-7mgc). Legitimate
-            // first-time enrollment / QR regeneration happens from the account
-            // profile page where the user is fully logged in (authorized=true),
-            // so that flow still passes this gate.
-            if ($user->exists() && $user->authorized === true) {
-                // Replacing an active second factor takes a current code, so a
-                // signed-in session alone can't swap in a secret of its own.
-                // First-time setup (2FA not on yet) needs none.
-                if ($this->login->hasActiveTwoFactor($user)) {
-                    $error = $this->login->twoFactorCodeError($user, $this->post['twofa_code'] ?? null);
-                    if ($error !== null) {
-                        header('Content-Type: application/json');
-                        echo json_encode(['status' => 'error', 'message' => $error]);
-                        exit;
-                    }
+        $this->twoFactorTask(function (UserInterface $user) {
+            // Replacing an active second factor takes a current code, so a
+            // signed-in session alone can't swap in a secret of its own (or,
+            // since a new secret turns 2FA off, drop it). First-time setup
+            // needs none.
+            if ($this->login->hasActiveTwoFactor($user)) {
+                $error = $this->login->twoFactorCodeError($user, $this->post['twofa_code'] ?? null);
+                if ($error !== null) {
+                    return ['status' => 'error', 'message' => $error];
                 }
-
-                /** @var TwoFactorAuth $twoFa */
-                $twoFa = $this->grav['login']->twoFactorAuth();
-                $secret = $twoFa->createSecret();
-                $image = $twoFa->getQrImageData($user->username, $secret);
-
-                // Change secret in the session.
-                $user->twofa_secret = $secret;
-
-                // Save secret into the user file.
-                $user->save();
-
-                $json_response = ['status' => 'success', 'image' => $image, 'secret' => trim(preg_replace('|(\w{4})|', '\\1 ', $secret))];
-            } else {
-                $json_response = ['status' => 'error', 'message' => 'user does not exist'];
             }
+
+            /** @var TwoFactorAuth $twoFa */
+            $twoFa = $this->login->twoFactorAuth();
+            $secret = $twoFa->createSecret();
+
+            $this->login->saveTwoFactor($user, false, $secret);
+
+            return [
+                'status' => 'success',
+                'image' => $twoFa->getQrImageData($user->username, $secret),
+                'secret' => trim(chunk_split($secret, 4, ' ')),
+            ];
+        });
+
+        return true;
+    }
+
+    /**
+     * [login.twofaEnable] "Verify & Enable": turn 2FA on once a code from the
+     * app checks out against the saved secret.
+     *
+     * @return bool
+     */
+    public function taskTwofaEnable()
+    {
+        $this->twoFactorTask(function (UserInterface $user) {
+            $language = $this->grav['language'];
+
+            if ($this->login->hasActiveTwoFactor($user)) {
+                return ['status' => 'success', 'message' => $language->translate('PLUGIN_LOGIN.2FA_TURNED_ON')];
+            }
+
+            $secret = $this->login->storedTwoFactorSecret($user);
+            $error = $secret === null
+                ? $language->translate('PLUGIN_LOGIN.2FA_SECRET_NOT_SAVED')
+                : $this->login->newTwoFactorCodeError($user, $secret, $this->post['twofa_code'] ?? null);
+            if ($error !== null) {
+                return ['status' => 'error', 'message' => $error];
+            }
+
+            $this->login->saveTwoFactor($user, true, $secret);
+
+            return ['status' => 'success', 'message' => $language->translate('PLUGIN_LOGIN.2FA_TURNED_ON')];
+        });
+
+        return true;
+    }
+
+    /**
+     * [login.twofaDisable] Turn 2FA off and drop the secret. Takes a current
+     * code, so a signed-in session alone can't remove the second factor.
+     *
+     * @return bool
+     */
+    public function taskTwofaDisable()
+    {
+        $this->twoFactorTask(function (UserInterface $user) {
+            if ($this->login->hasActiveTwoFactor($user)) {
+                $error = $this->login->twoFactorCodeError($user, $this->post['twofa_code'] ?? null);
+                if ($error !== null) {
+                    return ['status' => 'error', 'message' => $error];
+                }
+            }
+
+            $this->login->saveTwoFactor($user, false, '');
+
+            return ['status' => 'success', 'message' => $this->grav['language']->translate('PLUGIN_LOGIN.2FA_TURNED_OFF')];
+        });
+
+        return true;
+    }
+
+    /**
+     * Run one of the profile page's 2FA panel tasks for the signed-in account
+     * and answer with JSON.
+     *
+     * Only a fully authorized session gets here. During the 2FA challenge the
+     * session user is authenticated but not authorized, and gating on
+     * `exists()` alone let a pending sign-in mint and read the account's new
+     * secret (GHSA-7mgc).
+     *
+     * @param callable(UserInterface): array $action
+     * @return never
+     */
+    private function twoFactorTask(callable $action): void
+    {
+        /** @var UserInterface $user */
+        $user = $this->grav['user'];
+
+        try {
+            $response = $user->exists() && $user->authorized === true
+                ? $action($user)
+                : ['status' => 'error', 'message' => $this->grav['language']->translate('PLUGIN_LOGIN.ACCESS_DENIED')];
         } catch (\Exception $e) {
-            $json_response = ['status' => 'error', 'message' => $e->getMessage()];
+            $response = ['status' => 'error', 'message' => $e->getMessage()];
         }
 
-        // Return JSON
         header('Content-Type: application/json');
-        echo json_encode($json_response);
+        header('Cache-Control: no-store');
+        echo json_encode($response);
         exit;
     }
 

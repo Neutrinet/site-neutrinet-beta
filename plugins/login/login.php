@@ -94,6 +94,8 @@ class LoginPlugin extends Plugin
             'onTask.login.logout'       => ['loginController', 0],
             'onTask.login.reset'        => ['loginController', 0],
             'onTask.login.regenerate2FASecret' => ['loginController', 0],
+            'onTask.login.twofaEnable'  => ['loginController', 0],
+            'onTask.login.twofaDisable' => ['loginController', 0],
             'onTask.login.resendEmailChange' => ['loginController', 0],
             'onTask.login.cancelEmailChange' => ['loginController', 0],
             'onTask.login.passkey'      => ['passkeyController', 0],
@@ -109,6 +111,7 @@ class LoginPlugin extends Plugin
             'onTwigTemplatePaths'       => ['onTwigTemplatePaths', 0],
             'onTwigSiteVariables'       => ['onTwigSiteVariables', -100000],
             'onAdminTwigTemplatePaths'  => [['onAdminTwigTemplatePaths', 0], ['onAdminUntrustedHostNotice', 0]],
+            'onAdminSave'               => ['onAdminSave', 0],
             'onApiDashboardNotifications' => ['onApiDashboardNotifications', 0],
             'onApiUserListColumns'      => ['onApiUserListColumns', 0],
             'onApiUserListColumnData'   => ['onApiUserListColumnData', 0],
@@ -641,7 +644,9 @@ class LoginPlugin extends Plugin
         $username = $uri->param('username');
 
         $token = $uri->param('token');
-        $user = $users->load($username);
+        // A NUL byte (`%00` in the link) opens the empty account, which has no
+        // activation token: PHP 8.6 file functions throw on one.
+        $user = $users->load(is_string($username) && strpos($username, "\0") !== false ? '' : $username);
         if (is_callable([$user, 'refresh'])) {
             $user->refresh(true);
         }
@@ -768,7 +773,8 @@ class LoginPlugin extends Plugin
         // Same throttle as activation: an unauthenticated endpoint that
         // compares a secret token (GHSA-x239-6jqx-5hjh).
         $rateLimiter = $this->login->getRateLimiter('token_attempts');
-        if ($username === '' || $rateLimiter->isRateLimited($username)) {
+        // A NUL byte (`%00` in the link) is refused here: PHP 8.6 file functions throw on one.
+        if ($username === '' || strpos($username, "\0") !== false || $rateLimiter->isRateLimited($username)) {
             $messages->add($language->translate('PLUGIN_LOGIN.INVALID_REQUEST'), 'error');
             $this->grav->redirectLangSafe($redirect_route);
 
@@ -927,7 +933,8 @@ class LoginPlugin extends Plugin
 
         $username = (string)$uri->param('username');
         $token = (string)$uri->param('token');
-        if ($username === '' || $token === '') {
+        // A NUL byte (`%00` in the link) is refused here: PHP 8.6 file functions throw on one.
+        if ($username === '' || $token === '' || strpos($username, "\0") !== false) {
             $this->grav->redirectLangSafe($magicRequestRoute);
             return;
         }
@@ -1068,10 +1075,11 @@ class LoginPlugin extends Plugin
                 break;
 
             case 'regenerate2FASecret':
-                // CSRF hardening (GHSA-4px8): this task was previously reachable
-                // with no nonce and via a top-level GET (SameSite=Lax). Require
-                // POST to kill the Lax GET vector, and verify the `login-form`
-                // nonce that the 2FA setup field now sends.
+            case 'twofaEnable':
+            case 'twofaDisable':
+                // CSRF hardening (GHSA-4px8): the profile page's 2FA panel tasks
+                // change the account, so they take a POST (no SameSite=Lax GET
+                // vector) and the `login-form` nonce the panel sends.
                 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST'
                     || !isset($post['login-form-nonce'])
                     || !Utils::verifyNonce($post['login-form-nonce'], 'login-form')) {
@@ -1486,10 +1494,16 @@ class LoginPlugin extends Plugin
         }
 
         $twig->twig_vars['passkeys_enabled'] = $this->login->passkeys() !== null;
+        // For profile forms: `condition: twofa_enabled`. Grav 2's Twig sandbox
+        // keeps `config.plugins` out of form conditions (plugin settings hold
+        // secrets), so `config.plugins.login.twofa_enabled` can't be read
+        // there, and a condition it refuses counts as true.
+        $twig->twig_vars['twofa_enabled'] = (bool)$this->config->get('plugins.login.twofa_enabled');
 
         // add CSS for frontend if required
         if (!$this->isAdmin() && $this->config->get('plugins.login.built_in_css')) {
             $this->grav['assets']->add('plugin://login/css/login.css');
+            $this->grav['assets']->add('plugin://login/css/2fa.css');
         }
 
         // Handle invitation during the registration.
@@ -1504,7 +1518,7 @@ class LoginPlugin extends Plugin
         }
 
         $task = $this->grav['uri']->param('task') ?: ($_POST['task'] ?? '');
-        $task = substr($task, \strlen('login.'));
+        $task = is_string($task) ? substr($task, \strlen('login.')) : '';
         if ($task === 'reset') {
             $username = $this->grav['uri']->param('user');
             $token = $this->grav['uri']->param('token');
@@ -1590,6 +1604,16 @@ class LoginPlugin extends Plugin
 
         // Check for existing username
         $username = $form_data->get('username');
+        // A form without the username pattern can let a NUL byte through, and PHP 8.6
+        // file functions throw on one.
+        if (is_string($username) && strpos($username, "\0") !== false) {
+            $this->grav->fireEvent('onFormValidationError', new Event([
+                'form'    => $form,
+                'message' => $language->translate('PLUGIN_LOGIN.USERNAME_NOT_VALID')
+            ]));
+            $event->stopPropagation();
+            return;
+        }
         $existing_username = $users->find($username, ['username']);
         if ($existing_username->exists()) {
             $this->grav->fireEvent('onFormValidationError', new Event([
@@ -1839,6 +1863,10 @@ class LoginPlugin extends Plugin
         // doesn't write the old address back.
         $this->login->refreshEmailFields($user);
 
+        // Likewise for state, access, groups, password hash and passkeys, so a passkey removed or access taken
+        // away since this session started isn't written back.
+        $this->login->refreshAccountFields($user);
+
         // Stop overloading of username
         $username = $form->data('username');
         if (isset($username)) {
@@ -1920,38 +1948,11 @@ class LoginPlugin extends Plugin
             }
         }
 
-        // The secret shown on the profile page is only stored by Regenerate, so
-        // switching two-factor on without one would save an account that reads
-        // as protected but is never asked for a code.
-        if (!empty($data['twofa_enabled']) && !$user->get('twofa_secret')) {
-            $this->grav->fireEvent('onFormValidationError', new Event([
-                'form'    => $form,
-                'message' => $language->translate('PLUGIN_LOGIN.2FA_SECRET_NOT_SAVED')
-            ]));
-            $event->stopPropagation();
-            return false;
-        }
-
-        // A `twofa_enabled` that came through empty is no change, not a request
-        // to switch 2FA off.
-        if (array_key_exists('twofa_enabled', $data) && $data['twofa_enabled'] === null) {
-            unset($data['twofa_enabled']);
-        }
-
-        // Turning off an active second factor takes a current code, so a
-        // signed-in session alone can't remove it.
-        if (array_key_exists('twofa_enabled', $data) && empty($data['twofa_enabled'])
-            && $this->login->hasActiveTwoFactor($user)) {
-            $twofaError = $this->login->twoFactorCodeError($user, $form->getData('twofa_code'));
-            if ($twofaError !== null) {
-                $this->grav->fireEvent('onFormValidationError', new Event([
-                    'form'    => $form,
-                    'message' => $twofaError
-                ]));
-                $event->stopPropagation();
-                return false;
-            }
-        }
+        // 2-Factor Authentication changes only through the 2FA panel's own
+        // tasks (login.regenerate2FASecret, login.twofaEnable, login.twofaDisable),
+        // each checking a code from the app. A profile form drawn before that
+        // (one with the old Yes/No toggle) still posts these: they are no change.
+        unset($data['twofa_enabled'], $data['twofa_secret'], $data['twofa_code']);
 
         // A new password needs the current one (unless the account has none yet,
         // such as one created by a sign-in service) and, when the form asks for
@@ -2248,7 +2249,9 @@ class LoginPlugin extends Plugin
 
     public function userLoginAuthenticateByEmail(UserLoginEvent $event): void
     {
-        if (($username = $event->getCredential('username')) && !$event->getUser()->exists()) {
+        $username = $event->getCredential('username');
+        // Skip a name with a NUL byte: PHP 8.6 file functions throw on one, and no account has it.
+        if ($username && strpos((string)$username, "\0") === false && !$event->getUser()->exists()) {
             /** @var UserCollectionInterface $users */
             $users = $this->grav['accounts'];
 
@@ -2397,15 +2400,23 @@ class LoginPlugin extends Plugin
         // starts empty, so anything stored before it is lost.
         $session->login_at = time();
 
-        if ($event->getOption('remember_me')) {
+        // "Remember every sign-in" (rememberme.always): a sign-in on the site is remembered without its
+        // checkbox, a magic link's too. Not an Admin sign-in, and not a sign-in by the remember-me cookie
+        // itself, which renews its own.
+        $always = $this->config->get('plugins.login.rememberme.always')
+            && !$event->getOption('admin')
+            && !$event->getOption('remember_me_login');
+
+        if ($event->getOption('remember_me') || $always) {
             /** @var Login $login */
             $login = $this->grav['login'];
 
             $session->remember_me = (bool)$event->getOption('remember_me_login');
 
-            // If the user wants to be remembered, create Rememberme cookie.
+            // If the user wants to be remembered, create Rememberme cookie. Only while "Remember me" is on: the
+            // login form hides its checkbox then, but a request or another login plugin can still ask for one.
             $username = $user->get('username');
-            if ($event->getCredential('rememberme')) {
+            if (($event->getCredential('rememberme') || $always) && $this->config->get('plugins.login.rememberme.enabled')) {
                 if ($event->isDelayed()) {
                     // Defer issuance until the second factor succeeds.
                     $session->remember_me_pending = $username;
@@ -2497,6 +2508,25 @@ class LoginPlugin extends Plugin
     }
 
     /**
+     * [onAdminSave] An account saved in the classic Admin keeps its 2-Factor
+     * Authentication as stored: it changes only through the 2FA panel
+     * (Login::keepStoredTwoFactor()). Only the classic Admin: during an API
+     * request `admin` is the API plugin's AdminProxy, and Admin Next's 2FA
+     * endpoints save through this same event.
+     *
+     * @param Event $event
+     * @return void
+     */
+    public function onAdminSave(Event $event): void
+    {
+        $object = $event['object'] ?? null;
+        $admin = $this->grav['admin'] ?? null;
+        if ($object instanceof UserInterface && $this->login && $admin instanceof \Grav\Plugin\Admin\Admin) {
+            $this->login->keepStoredTwoFactor($object, $this->grav['user']);
+        }
+    }
+
+    /**
      * [onAdminTwigTemplatePaths] Admin-classic notice.
      *
      * Fires only in admin-classic. When neither plugins.login.site_host nor
@@ -2549,6 +2579,23 @@ class LoginPlugin extends Plugin
             'location'       => ['top'],
             'message'        => $this->grav['language']->translate('PLUGIN_LOGIN.UNTRUSTED_HOST_NOTICE'),
             'reappear_after' => '+7 days',
+            // Admin2 fills {site_url} with the address the admin is using
+            // (browser origin plus the site's base path) and saves it through
+            // the config API, so it lands in the environment the admin is
+            // working in: user/config/plugins/login.yaml for Default, or that
+            // environment's own login.yaml.
+            'actions'        => [
+                [
+                    'label'   => $this->grav['language']->translate('PLUGIN_LOGIN.TRUSTED_HOST_USE_SITE_URL'),
+                    'config'  => ['scope' => 'plugins/login', 'values' => ['site_host' => '{site_url}']],
+                    'success' => $this->grav['language']->translate('PLUGIN_LOGIN.TRUSTED_HOST_SAVED'),
+                    'primary' => true,
+                ],
+                [
+                    'label' => $this->grav['language']->translate('PLUGIN_LOGIN.TRUSTED_HOST_OPEN_SETTINGS'),
+                    'route' => '/plugins/login#security',
+                ],
+            ],
         ];
         $event['notifications'] = $notifications;
     }
@@ -2738,7 +2785,8 @@ class LoginPlugin extends Plugin
     protected function rowActionTarget(Event $event, string $superOnly): ?UserInterface
     {
         $username = $event['username'] ?? '';
-        if (!is_string($username) || $username === '') {
+        // No account has a NUL byte in its name, and PHP 8.6 file functions throw on one.
+        if (!is_string($username) || $username === '' || strpos($username, "\0") !== false) {
             return null;
         }
 

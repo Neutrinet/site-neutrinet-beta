@@ -82,12 +82,21 @@ form:
                     markdown: true
                     type: checkboxes
                     options:
-                        vdsl: "VDSL 100/40 mbps (50\_€/mois)"
-                        gpon0: "Fibre 50/10 mbps (50\_€/mois)"
-                        gpon1: "Fibre 150/50 mbps (60\_€/mois)"
-                        gpon2: "Fibre 500/100 mbps (75\_€/mois)"
+                        vdsl: 'VDSL 100/40 mbps'
+                        gpon0: 'Fibre 50/10 mbps'
+                        gpon1: 'Fibre 250/250 mbps'
+                        gpon2: 'Fibre 500/500 mbps'
                     validate:
                         required: true
+                pricing:
+                    label: "Quelle grille tarifaire souhaitez-vous\_?  \n*Voir nos tarifs\_: https://wiki.neutrinet.be/fr/administration/banks#tarifs*"
+                    data_label: 'Grille tarifaire'
+                    markdown: true
+                    type: radio
+                    options:
+                        precarious: Précaire
+                        normal: Normal
+                        support: Soutien
                 easy_switch:
                     label: "Si vous migrez vers la même technologie, indiquez le code easy switch qui se trouve sur la facture de votre FAI actuel.  \n*En cas d'easy switch, les frais d'installation sont moins chers (30\_€ au lieu de 180\_€).*"
                     data_label: 'Code easy switch'
